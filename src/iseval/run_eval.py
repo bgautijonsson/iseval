@@ -29,9 +29,25 @@ from pathlib import Path
 
 from iseval.adapter import PipelineAdapter
 from iseval.baseline import SCHEMA_VERSION, write_baseline
-from iseval.loaders import load_golden_passages
-from iseval.metrics import compute_fp_rate_on_goldens
+from iseval.loaders import (
+    load_gec_test_set,
+    load_golden_passages,
+    load_iceerrorcorpus,
+    load_inflection_set,
+)
+from iseval.metrics import (
+    compute_fp_rate_on_goldens,
+    compute_inflection_accuracy,
+    compute_precision_recall,
+)
 from iseval.models import PipelineFlag
+
+# Default cap for sampled corrector-over-corpus evals. Bounded so a slow
+# corrector cannot hang on the full corpus; the exact n is recorded in output.
+DEFAULT_SAMPLE = 300
+
+# Recognised --dataset names.
+_DATASET_NAMES = ("iceerrorcorpus", "gec", "inflection")
 
 def _load_adapter(spec: str) -> PipelineAdapter:
     """Import and instantiate an adapter from a ``module.path:ClassName`` spec."""
@@ -79,6 +95,160 @@ def _flag_to_dict(flag: PipelineFlag) -> dict:
     return asdict(flag)
 
 
+def _parse_dataset_spec(spec: str) -> tuple[str, Path]:
+    """Parse a ``<name>:<path>`` dataset spec into (name, path).
+
+    ``name`` must be one of the recognised dataset names. Note paths may contain
+    ``:`` on Windows, but on POSIX they do not; we split on the FIRST ``:`` and
+    validate the name, which is unambiguous for our names.
+    """
+    if ":" not in spec:
+        raise SystemExit(
+            f"--dataset must be '<name>:<path>' (name in {_DATASET_NAMES}), "
+            f"got: {spec!r}"
+        )
+    name, raw_path = spec.split(":", 1)
+    name = name.strip().lower()
+    if name not in _DATASET_NAMES:
+        raise SystemExit(
+            f"unknown dataset {name!r}; expected one of {_DATASET_NAMES}"
+        )
+    return name, Path(raw_path).expanduser()
+
+
+def _eval_iceerrorcorpus(adapter, path: Path, sample: int) -> dict:
+    """Span precision/recall of the adapter's flags vs iceErrorCorpus gold.
+
+    Loads the corpus, takes the first ``sample`` sentences (a bounded, ordered
+    slice — deterministic and cheap), runs the adapter over each, and scores.
+    """
+    annotations = load_iceerrorcorpus(path)
+    n_available = len(annotations)
+    sampled = annotations[:sample]
+    flags_by_text: dict[str, list[PipelineFlag]] = {}
+    for ann in sampled:
+        flags_by_text[ann.text] = list(adapter.flags_for_sentence(ann.text))
+    pr = compute_precision_recall(sampled, flags_by_text)
+    return {
+        "dataset": "iceerrorcorpus",
+        "path": str(path),
+        "n_available": n_available,
+        "n_sampled": len(sampled),
+        "precision_recall": pr,
+    }
+
+
+def _eval_gec(adapter, path: Path, sample: int) -> dict:
+    """Span precision/recall over gec-test-set documents.
+
+    The gec-test-set gives original/corrected document pairs (not span
+    annotations), so we cannot compute span P/R directly. We instead report
+    detection coverage: how many sampled documents the adapter flagged at all,
+    against documents that actually changed (a real, if coarse, signal). This is
+    documented as ``detection`` rather than precision/recall to avoid implying a
+    span-level score the data does not support.
+    """
+    records = load_gec_test_set(path)
+    n_available = len(records)
+    sampled = records[:sample]
+    n_changed = 0
+    n_flagged_changed = 0
+    n_flagged_clean = 0
+    for rec in sampled:
+        changed = rec["original"] != rec["corrected"]
+        flags = list(adapter.flags_for_sentence(rec["original"]))
+        if changed:
+            n_changed += 1
+            if flags:
+                n_flagged_changed += 1
+        elif flags:
+            n_flagged_clean += 1
+    detection_recall = (n_flagged_changed / n_changed) if n_changed else 0.0
+    return {
+        "dataset": "gec",
+        "path": str(path),
+        "n_available": n_available,
+        "n_sampled": len(sampled),
+        "detection": {
+            "n_changed": n_changed,
+            "n_flagged_changed": n_flagged_changed,
+            "n_flagged_clean": n_flagged_clean,
+            "detection_recall": detection_recall,
+        },
+    }
+
+
+def _eval_inflection(adapter, path: Path, sample: int) -> dict:
+    """Per-case inflection accuracy, if the adapter exposes ``inflect``.
+
+    Requires ``adapter.inflect(lemma, number, case) -> str``. Adapters that do
+    not implement it (most correction-only pipelines) get a documented skip
+    rather than a crash.
+    """
+    inflect = getattr(adapter, "inflect", None)
+    records = load_inflection_set(path)
+    n_available = len(records)
+    sampled = records[:sample]
+    if not callable(inflect):
+        return {
+            "dataset": "inflection",
+            "path": str(path),
+            "n_available": n_available,
+            "n_sampled": len(sampled),
+            "skipped": True,
+            "reason": "adapter has no inflect(lemma, number, case) method",
+        }
+    predictions: dict[tuple[str, str, str], str] = {}
+    for rec in sampled:
+        key = (rec["lemma"], rec["number"], rec["case"])
+        predictions[key] = inflect(rec["lemma"], rec["number"], rec["case"])
+    acc = compute_inflection_accuracy(predictions, sampled)
+    return {
+        "dataset": "inflection",
+        "path": str(path),
+        "n_available": n_available,
+        "n_sampled": len(sampled),
+        "inflection_accuracy": acc,
+    }
+
+
+_DATASET_EVALUATORS = {
+    "iceerrorcorpus": _eval_iceerrorcorpus,
+    "gec": _eval_gec,
+    "inflection": _eval_inflection,
+}
+
+
+def _eval_datasets(adapter, specs: list[str], sample: int) -> dict:
+    """Run each requested dataset eval, returning a name -> result-block map.
+
+    A dataset that fails to load/parse is SKIPPED with a documented error block
+    rather than aborting the run, so a partial set of dataset metrics still
+    lands alongside the always-computed fp_rate-on-goldens.
+    """
+    out: dict[str, dict] = {}
+    for spec in specs:
+        name, path = _parse_dataset_spec(spec)
+        evaluator = _DATASET_EVALUATORS[name]
+        try:
+            out[name] = evaluator(adapter, path, sample)
+        except FileNotFoundError as exc:
+            out[name] = {
+                "dataset": name,
+                "path": str(path),
+                "skipped": True,
+                "reason": f"not found: {exc}",
+            }
+        except Exception as exc:  # pragma: no cover - defensive
+            out[name] = {
+                "dataset": name,
+                "path": str(path),
+                "skipped": True,
+                "reason": f"{type(exc).__name__}: {exc}",
+            }
+    return out
+
+
 def run(args: argparse.Namespace) -> dict:
     """Execute an eval run and return the baseline dict (also written to disk)."""
     if args.family != "correction":
@@ -99,6 +269,13 @@ def run(args: argparse.Namespace) -> dict:
         flags_by_text[ann.text] = list(adapter.flags_for_sentence(ann.text))
 
     metrics = compute_fp_rate_on_goldens(annotations, flags_by_text)
+
+    # Phase 1: optional dataset metrics, computed on a bounded SAMPLE and nested
+    # under metrics.datasets WITHOUT disturbing the fp_rate keys above.
+    dataset_specs = getattr(args, "dataset", None) or []
+    sample = getattr(args, "sample", None) or DEFAULT_SAMPLE
+    if dataset_specs:
+        metrics["datasets"] = _eval_datasets(adapter, dataset_specs, sample)
 
     # Collect the false positives for inspection.
     flagged_examples = []
@@ -138,6 +315,31 @@ def run(args: argparse.Namespace) -> dict:
     print(f"n_flagged_goldens: {metrics['n_flagged_goldens']}")
     print(f"n_flags_total:     {metrics['n_flags_total']}")
     print(f"fp_rate:           {metrics['fp_rate']:.4f}")
+    for name, block in metrics.get("datasets", {}).items():
+        if block.get("skipped"):
+            print(f"dataset {name}:     SKIPPED ({block.get('reason', '')})")
+            continue
+        n = block.get("n_sampled", "?")
+        if "precision_recall" in block:
+            pr = block["precision_recall"]
+            print(
+                f"dataset {name}:     n={n} "
+                f"P={pr['precision']:.3f} R={pr['recall']:.3f} F1={pr['f1']:.3f} "
+                f"(tp={pr['tp']} fp={pr['fp']} fn={pr['fn']})"
+            )
+        elif "inflection_accuracy" in block:
+            acc = block["inflection_accuracy"]
+            print(
+                f"dataset {name}:     n={n} accuracy={acc['accuracy']:.3f} "
+                f"({acc['n_correct']}/{acc['n']})"
+            )
+        elif "detection" in block:
+            det = block["detection"]
+            print(
+                f"dataset {name}:     n={n} "
+                f"detection_recall={det['detection_recall']:.3f} "
+                f"({det['n_flagged_changed']}/{det['n_changed']})"
+            )
     print(f"baseline written:  {out_path}")
     return baseline
 
@@ -167,6 +369,29 @@ def build_parser() -> argparse.ArgumentParser:
         help="golden markdown file or directory",
     )
     run_p.add_argument("--out", required=True, help="output baseline.json path")
+    run_p.add_argument(
+        "--dataset",
+        action="append",
+        default=None,
+        metavar="NAME:PATH",
+        help=(
+            "optional labelled dataset to also score, as '<name>:<path>' where "
+            f"name in {_DATASET_NAMES}. Repeatable. Adds precision/recall "
+            "(iceerrorcorpus), detection coverage (gec), or inflection accuracy "
+            "(inflection) under metrics.datasets — fp_rate-on-goldens is "
+            "unaffected."
+        ),
+    )
+    run_p.add_argument(
+        "--sample",
+        type=int,
+        default=DEFAULT_SAMPLE,
+        help=(
+            f"cap on sentences/records scored per dataset (default {DEFAULT_SAMPLE}); "
+            "bounds slow corrector-over-corpus runs. The exact n is recorded as "
+            "n_sampled in output."
+        ),
+    )
     run_p.set_defaults(func=run)
     return parser
 

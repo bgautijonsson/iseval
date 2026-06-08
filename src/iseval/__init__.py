@@ -8,11 +8,21 @@ callers can `from iseval import Error, PipelineFlag, compute_fp_rate_on_goldens`
 """
 
 from iseval.adapter import PipelineAdapter
-from iseval.loaders import load_golden_passages
-from iseval.metrics import compute_fp_rate_on_goldens, match_flag_to_error
+from iseval.loaders import (
+    load_gec_test_set,
+    load_golden_passages,
+    load_iceerrorcorpus,
+    load_inflection_set,
+)
+from iseval.metrics import (
+    compute_fp_rate_on_goldens,
+    compute_inflection_accuracy,
+    compute_precision_recall,
+    match_flag_to_error,
+)
 from iseval.models import Error, ErrorAnnotation, PipelineFlag
 
-__version__ = "0.1.0"
+__version__ = "0.2.0"
 
 __all__ = [
     "Error",
@@ -20,7 +30,12 @@ __all__ = [
     "PipelineFlag",
     "PipelineAdapter",
     "load_golden_passages",
+    "load_iceerrorcorpus",
+    "load_gec_test_set",
+    "load_inflection_set",
     "match_flag_to_error",
     "compute_fp_rate_on_goldens",
+    "compute_precision_recall",
+    "compute_inflection_accuracy",
     "__version__",
 ]

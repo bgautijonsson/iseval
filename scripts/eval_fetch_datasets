@@ -1,0 +1,137 @@
+#!/usr/bin/env python3
+"""Fetch the Phase 1 evaluation datasets into a gitignored data dir.
+
+Pure stdlib. Each dataset is a git repo, so we shell out to ``git clone
+--depth 1``. The HuggingFace datasets are plain git repos served over HTTPS,
+so the same mechanism works for them.
+
+Datasets:
+  - iceErrorCorpus           — TEI-XML error-annotated corpus (antonkarl)
+  - mideind/gec-test-set     — grammatical-error-correction test set (TSV-ish)
+  - mideind/icelandic-inflection-all-flat — inflection table (TSV-ish)
+
+Targets land under ``<repo>/data/`` which is gitignored. A clone that fails
+(network, auth, missing repo) is reported and SKIPPED — the script continues
+with the remaining datasets and exits 0 as long as at least one succeeded,
+non-zero only if every clone failed.
+
+Usage::
+
+    python scripts/eval_fetch_datasets          # clone all into ./data
+    python scripts/eval_fetch_datasets --data-dir /tmp/iseval-data
+    python scripts/eval_fetch_datasets --inspect # also print what landed
+"""
+
+from __future__ import annotations
+
+import argparse
+import subprocess
+import sys
+from pathlib import Path
+
+# (subdir-under-data, clone-url). depth-1 shallow clones keep this fast.
+DATASETS: list[tuple[str, str]] = [
+    ("iceErrorCorpus", "https://github.com/antonkarl/iceErrorCorpus"),
+    ("gec-test-set", "https://huggingface.co/datasets/mideind/gec-test-set"),
+    (
+        "icelandic-inflection-all-flat",
+        "https://huggingface.co/datasets/mideind/icelandic-inflection-all-flat",
+    ),
+]
+
+
+def _repo_root() -> Path:
+    """The iseval repo root (parent of this scripts/ dir)."""
+    return Path(__file__).resolve().parent.parent
+
+
+def clone_one(name: str, url: str, data_dir: Path) -> bool:
+    """Shallow-clone ``url`` into ``data_dir/name``. Return True on success.
+
+    If the target already exists and is non-empty, the clone is skipped as a
+    no-op (treated as success). A failed clone prints a diagnostic and returns
+    False so the caller can continue with other datasets.
+    """
+    target = data_dir / name
+    if target.exists() and any(target.iterdir()):
+        print(f"[skip] {name}: already present at {target}")
+        return True
+
+    print(f"[clone] {name} <- {url}")
+    try:
+        out = subprocess.run(
+            ["git", "clone", "--depth", "1", url, str(target)],
+            capture_output=True,
+            text=True,
+            timeout=600,
+        )
+    except FileNotFoundError:
+        print("  ! git not found on PATH; cannot fetch datasets", file=sys.stderr)
+        return False
+    except subprocess.TimeoutExpired:
+        print(f"  ! clone timed out after 600s for {name}", file=sys.stderr)
+        return False
+
+    if out.returncode != 0:
+        print(f"  ! clone failed for {name} (exit {out.returncode}):", file=sys.stderr)
+        for line in (out.stderr or "").splitlines()[-6:]:
+            print(f"    {line}", file=sys.stderr)
+        return False
+    print(f"  ok -> {target}")
+    return True
+
+
+def inspect(data_dir: Path) -> None:
+    """Print a shallow listing of each cloned dataset for wiring loaders."""
+    print("\n=== inspect ===")
+    for name, _ in DATASETS:
+        target = data_dir / name
+        print(f"\n# {name}  ({target})")
+        if not target.exists():
+            print("  (not present)")
+            continue
+        files = sorted(p for p in target.rglob("*") if p.is_file())
+        # Skip the .git internals; they're noise.
+        files = [p for p in files if ".git/" not in str(p.relative_to(target))]
+        for p in files[:25]:
+            rel = p.relative_to(target)
+            size = p.stat().st_size
+            print(f"  {rel}  ({size} bytes)")
+        if len(files) > 25:
+            print(f"  ... and {len(files) - 25} more files")
+
+
+def main(argv: list[str] | None = None) -> int:
+    parser = argparse.ArgumentParser(description="Fetch Phase 1 eval datasets.")
+    parser.add_argument(
+        "--data-dir",
+        default=str(_repo_root() / "data"),
+        help="target directory (gitignored). Default: <repo>/data",
+    )
+    parser.add_argument(
+        "--inspect",
+        action="store_true",
+        help="after cloning, print a listing of what landed",
+    )
+    args = parser.parse_args(argv)
+
+    data_dir = Path(args.data_dir).expanduser()
+    data_dir.mkdir(parents=True, exist_ok=True)
+
+    results = {name: clone_one(name, url, data_dir) for name, url in DATASETS}
+
+    ok = [n for n, r in results.items() if r]
+    bad = [n for n, r in results.items() if not r]
+    print(f"\nfetched: {len(ok)}/{len(DATASETS)} ok")
+    if bad:
+        print(f"skipped (failed): {', '.join(bad)}", file=sys.stderr)
+
+    if args.inspect:
+        inspect(data_dir)
+
+    # Non-zero only if EVERY dataset failed — partial success is fine.
+    return 0 if ok else 1
+
+
+if __name__ == "__main__":
+    sys.exit(main())

@@ -6,3 +6,7 @@ __pycache__/
 dist/
 build/
 .uv/
+
+# Phase 1 evaluation datasets are cloned, not committed (see
+# scripts/eval_fetch_datasets). Large + separately licensed.
+data/
