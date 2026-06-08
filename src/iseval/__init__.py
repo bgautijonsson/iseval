@@ -19,11 +19,12 @@ from iseval.metrics import (
     compute_fp_rate_on_goldens,
     compute_inflection_accuracy,
     compute_precision_recall,
+    compute_voice_counts,
     match_flag_to_error,
 )
 from iseval.models import Error, ErrorAnnotation, PipelineFlag
 
-__version__ = "0.3.0"
+__version__ = "0.4.0"
 
 __all__ = [
     "Error",
@@ -38,6 +39,7 @@ __all__ = [
     "compute_fp_rate_on_goldens",
     "compute_precision_recall",
     "compute_inflection_accuracy",
+    "compute_voice_counts",
     "GateReport",
     "MetricCheck",
     "compare_to_baseline",

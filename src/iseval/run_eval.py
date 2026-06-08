@@ -41,6 +41,7 @@ from iseval.metrics import (
     compute_fp_rate_on_goldens,
     compute_inflection_accuracy,
     compute_precision_recall,
+    compute_voice_counts,
 )
 from iseval.models import PipelineFlag
 
@@ -270,6 +271,8 @@ def _evaluate(
     metrics = compute_fp_rate_on_goldens(annotations, flags_by_text)
     if dataset_specs:
         metrics["datasets"] = _eval_datasets(adapter, dataset_specs, sample)
+    if hasattr(adapter, "voice_checks"):
+        metrics["voice"] = compute_voice_counts(adapter, [a.text for a in annotations])
     return metrics, flags_by_text
 
 

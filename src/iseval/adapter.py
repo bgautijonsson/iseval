@@ -28,3 +28,11 @@ class PipelineAdapter(Protocol):
     def flags_for_sentence(self, text: str) -> list[PipelineFlag]:
         """Return the correction flags the pipeline raises for ``text``."""
         ...
+
+    # Optional (voice family): aggregate the product's deterministic
+    # translationese heuristics over a corpus of sentences.
+    #
+    #   def voice_checks(self, texts: list[str]) -> dict[str, int]:
+    #       """Per-check flag counts over ``texts`` (0 on clean prose)."""
+    #
+    # Adapters without it are silently skipped for the voice family.

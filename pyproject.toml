@@ -1,6 +1,6 @@
 [project]
 name = "iseval"
-version = "0.3.0"
+version = "0.4.0"
 description = "Shared Icelandic eval harness for the Metill estate (frettasafn, esbvaktin, althingi)."
 readme = "README.md"
 requires-python = ">=3.11"

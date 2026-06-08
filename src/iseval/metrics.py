@@ -323,3 +323,24 @@ def compute_inflection_accuracy(
         "by_case": by_case,
         "by_tag": by_tag,
     }
+
+
+# ---- voice / translationese counts (Phase 3) ----------------------------
+
+
+def compute_voice_counts(adapter, texts: list[str]) -> dict:
+    """Tier-A voice/translationese counts over the golden corpus.
+
+    Calls the adapter's optional ``voice_checks(texts) -> dict[str, int]`` (the
+    product's deterministic ``run_heuristic_checks`` aggregated to per-check
+    counts) and packages them with a total. Good goldens should score 0.
+    """
+    checks = dict(adapter.voice_checks(texts))
+    return {
+        "family": "voice",
+        "tier": "A",
+        "method": "adapter.voice_checks (run_heuristic_checks counts; deterministic, free)",
+        "n_goldens": len(texts),
+        "checks": checks,
+        "total_flagged": int(sum(checks.values())),
+    }
