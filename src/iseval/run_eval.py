@@ -249,6 +249,28 @@ def _eval_datasets(adapter, specs: list[str], sample: int) -> dict:
     return out
 
 
+def _evaluate(
+    adapter: PipelineAdapter,
+    annotations: list,
+    dataset_specs: list[str],
+    sample: int,
+) -> tuple[dict, dict[str, list[PipelineFlag]]]:
+    """Compute the metrics block for an adapter over goldens (+ optional datasets).
+
+    Shared by ``run`` (which wraps it into baseline.json) and ``gate`` (which
+    compares it to a committed baseline). Returns (metrics, flags_by_text) so the
+    caller can also build flagged_examples without re-running the adapter.
+    """
+    flags_by_text: dict[str, list[PipelineFlag]] = {}
+    for ann in annotations:
+        flags_by_text[ann.text] = list(adapter.flags_for_sentence(ann.text))
+
+    metrics = compute_fp_rate_on_goldens(annotations, flags_by_text)
+    if dataset_specs:
+        metrics["datasets"] = _eval_datasets(adapter, dataset_specs, sample)
+    return metrics, flags_by_text
+
+
 def run(args: argparse.Namespace) -> dict:
     """Execute an eval run and return the baseline dict (also written to disk)."""
     if args.family != "correction":
@@ -263,19 +285,9 @@ def run(args: argparse.Namespace) -> dict:
     if not annotations:
         raise SystemExit(f"no golden sentences found under {golden_path}")
 
-    # Run the adapter over every golden sentence.
-    flags_by_text: dict[str, list[PipelineFlag]] = {}
-    for ann in annotations:
-        flags_by_text[ann.text] = list(adapter.flags_for_sentence(ann.text))
-
-    metrics = compute_fp_rate_on_goldens(annotations, flags_by_text)
-
-    # Phase 1: optional dataset metrics, computed on a bounded SAMPLE and nested
-    # under metrics.datasets WITHOUT disturbing the fp_rate keys above.
     dataset_specs = getattr(args, "dataset", None) or []
     sample = getattr(args, "sample", None) or DEFAULT_SAMPLE
-    if dataset_specs:
-        metrics["datasets"] = _eval_datasets(adapter, dataset_specs, sample)
+    metrics, flags_by_text = _evaluate(adapter, annotations, dataset_specs, sample)
 
     # Collect the false positives for inspection.
     flagged_examples = []
