@@ -38,5 +38,8 @@ __all__ = [
     "compute_fp_rate_on_goldens",
     "compute_precision_recall",
     "compute_inflection_accuracy",
+    "GateReport",
+    "MetricCheck",
+    "compare_to_baseline",
     "__version__",
 ]

@@ -1,3 +1,5 @@
+import pytest
+
 from iseval.gate import compare_to_baseline, DEFAULT_TOLERANCES
 
 
@@ -51,3 +53,26 @@ def test_gate_config_override_tightens_band():
     tol = {"fp_rate": {"tol": 0.0}}
     r = compare_to_baseline(_base(fp=0.41), _base(fp=0.40), tolerances=tol)
     assert not r.passed
+
+
+def test_missing_required_metric_fails_not_passes():
+    current = {"datasets": {"iceerrorcorpus": {"precision_recall": {"precision": 0.22, "recall": 0.23, "f1": 0.225}}}}
+    r = compare_to_baseline(current, _base())  # fp_rate absent from current
+    assert not r.passed
+    assert "fp_rate" in r.missing_required
+
+
+def test_required_override_empty_allows_vacuous_only_if_explicit():
+    # With no required metrics, an all-skipped run passes (explicit opt-out).
+    r = compare_to_baseline({"n_goldens": 5}, _base(), required=())
+    assert r.passed
+
+
+def test_bad_direction_rejected():
+    with pytest.raises(SystemExit):
+        compare_to_baseline(_base(), _base(), tolerances={"fp_rate": {"direction": "smaller"}})
+
+
+def test_partial_cfg_for_unknown_metric_rejected():
+    with pytest.raises(SystemExit):
+        compare_to_baseline(_base(), _base(), tolerances={"new_metric": {"tol": 0.1}})

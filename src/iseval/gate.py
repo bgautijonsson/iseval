@@ -1,9 +1,12 @@
 """Compare a fresh eval result against a committed baseline with tolerance bands.
 
 The gate checks only metrics present in BOTH the fresh result and the baseline.
-That is what lets one command serve both the per-push gate (fp_rate + voice; no
---dataset) and the nightly gate (also corpus families; with --dataset): the set
-of checked metrics is exactly the set the fresh run computed.
+That is what lets one command serve both the per-push gate (fp_rate now (voice
+once the voice family lands); no --dataset) and the nightly gate (also corpus
+families; with --dataset): the set of checked metrics is exactly the set the
+fresh run computed. A *required* metric (default ``fp_rate``) that is absent
+fails the gate rather than being silently skipped — so the gate can never pass
+vacuously.
 
 Pure stdlib.
 """
@@ -47,9 +50,12 @@ class MetricCheck:
 class GateReport:
     checks: list[MetricCheck] = field(default_factory=list)
     skipped: list[str] = field(default_factory=list)
+    missing_required: list[str] = field(default_factory=list)
 
     @property
     def passed(self) -> bool:
+        if self.missing_required:
+            return False
         return all(c.passed for c in self.checks)
 
     @property
@@ -77,6 +83,16 @@ def _merge_tolerances(overrides: dict | None) -> dict[str, dict]:
     for metric, cfg in (overrides or {}).items():
         base = merged.get(metric, {})
         merged[metric] = {**base, **cfg}
+    for metric, cfg in merged.items():
+        if "direction" not in cfg or "tol" not in cfg:
+            raise SystemExit(
+                f"gate tolerance for {metric!r} needs both 'direction' and 'tol'"
+            )
+        if cfg["direction"] not in ("lower_better", "higher_better"):
+            raise SystemExit(
+                f"gate tolerance for {metric!r}: direction must be "
+                f"'lower_better' or 'higher_better', got {cfg['direction']!r}"
+            )
     return merged
 
 
@@ -84,6 +100,7 @@ def compare_to_baseline(
     current_metrics: dict,
     baseline_metrics: dict,
     tolerances: dict | None = None,
+    required: tuple[str, ...] = ("fp_rate",),
 ) -> GateReport:
     """Build a GateReport comparing current vs baseline metric blocks."""
     cfg_by_metric = _merge_tolerances(tolerances)
@@ -93,6 +110,8 @@ def compare_to_baseline(
         base = _dig(baseline_metrics, metric)
         if cur is None or base is None:
             report.skipped.append(metric)
+            if metric in required:
+                report.missing_required.append(metric)
             continue
         direction = cfg["direction"]
         tol = float(cfg["tol"])

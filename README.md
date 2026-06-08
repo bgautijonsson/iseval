@@ -202,7 +202,8 @@ python -m iseval gate \
 Add `--dataset iceerrorcorpus:<path> --dataset gec:<path>` to also gate the
 corpus families (these need the datasets fetched — see `scripts/eval_fetch_datasets`).
 Only metrics present in the fresh run are gated, so the per-push job omits
-`--dataset` (gates `fp_rate` + `voice`) and the nightly job includes it.
+`--dataset` (gates `fp_rate`; the `voice` family is wired in a later milestone)
+and the nightly job includes it.
 
 **Re-baseline rule:** if a change legitimately moves a number, re-run
 `iseval run …` and commit the new `baseline.json` *in the same PR*, with the

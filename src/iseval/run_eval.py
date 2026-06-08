@@ -30,7 +30,7 @@ from pathlib import Path
 
 from iseval.adapter import PipelineAdapter
 from iseval.baseline import SCHEMA_VERSION, read_baseline, write_baseline
-from iseval.gate import compare_to_baseline
+from iseval.gate import GateReport, compare_to_baseline
 from iseval.loaders import (
     load_gec_test_set,
     load_golden_passages,
@@ -277,7 +277,7 @@ def run(args: argparse.Namespace) -> dict:
     """Execute an eval run and return the baseline dict (also written to disk)."""
     if args.family != "correction":
         raise SystemExit(
-            f"Phase 0 only supports --family correction (got {args.family!r})"
+            f"run supports --family correction (got {args.family!r})"
         )
 
     adapter = _load_adapter(args.adapter)
@@ -368,7 +368,7 @@ def _load_gate_config(path: str | None) -> dict | None:
     return json.loads(p.read_text(encoding="utf-8"))
 
 
-def _print_gate_report(report, product: str) -> None:
+def _print_gate_report(report: GateReport, product: str) -> None:
     print(f"iseval gate — {product}")
     print(f"{'metric':<52} {'baseline':>10} {'current':>10} {'thresh':>10}  result")
     for c in report.checks:
@@ -377,6 +377,8 @@ def _print_gate_report(report, product: str) -> None:
             f"{c.metric:<52} {c.baseline:>10.4f} {c.current:>10.4f} "
             f"{c.threshold:>10.4f}  {verdict}"
         )
+    for m in report.missing_required:
+        print(f"{m:<52} {'—':>10} {'MISSING':>10} {'—':>10}  FAIL (required, not computed)")
     if report.skipped:
         print(f"(skipped — not computed this run: {', '.join(report.skipped)})")
     print("GATE: " + ("PASS" if report.passed else "FAIL"))
@@ -398,6 +400,8 @@ def gate(args: argparse.Namespace) -> int:
     current, _ = _evaluate(adapter, annotations, dataset_specs, sample)
 
     baseline = read_baseline(Path(args.baseline).expanduser())
+    if "metrics" not in baseline:
+        raise SystemExit(f"baseline {args.baseline} has no 'metrics' block")
     tolerances = _load_gate_config(getattr(args, "gate_config", None))
     report = compare_to_baseline(current, baseline["metrics"], tolerances)
 
