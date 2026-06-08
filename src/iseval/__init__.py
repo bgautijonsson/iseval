@@ -8,6 +8,7 @@ callers can `from iseval import Error, PipelineFlag, compute_fp_rate_on_goldens`
 """
 
 from iseval.adapter import PipelineAdapter
+from iseval.gate import GateReport, MetricCheck, compare_to_baseline  # noqa: F401
 from iseval.loaders import (
     load_gec_test_set,
     load_golden_passages,

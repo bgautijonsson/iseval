@@ -21,6 +21,7 @@ from __future__ import annotations
 
 import argparse
 import importlib
+import json
 import subprocess
 import sys
 from dataclasses import asdict
@@ -28,7 +29,8 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 from iseval.adapter import PipelineAdapter
-from iseval.baseline import SCHEMA_VERSION, write_baseline
+from iseval.baseline import SCHEMA_VERSION, read_baseline, write_baseline
+from iseval.gate import compare_to_baseline
 from iseval.loaders import (
     load_gec_test_set,
     load_golden_passages,
@@ -356,6 +358,54 @@ def run(args: argparse.Namespace) -> dict:
     return baseline
 
 
+def _load_gate_config(path: str | None) -> dict | None:
+    """Load a per-repo tolerance override file (JSON: metric -> partial cfg)."""
+    if not path:
+        return None
+    p = Path(path).expanduser()
+    if not p.exists():
+        raise SystemExit(f"--gate-config not found: {p}")
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _print_gate_report(report, product: str) -> None:
+    print(f"iseval gate — {product}")
+    print(f"{'metric':<52} {'baseline':>10} {'current':>10} {'thresh':>10}  result")
+    for c in report.checks:
+        verdict = "PASS" if c.passed else "FAIL"
+        print(
+            f"{c.metric:<52} {c.baseline:>10.4f} {c.current:>10.4f} "
+            f"{c.threshold:>10.4f}  {verdict}"
+        )
+    if report.skipped:
+        print(f"(skipped — not computed this run: {', '.join(report.skipped)})")
+    print("GATE: " + ("PASS" if report.passed else "FAIL"))
+
+
+def gate(args: argparse.Namespace) -> int:
+    """Re-run the eval and compare to a committed baseline. Exit 1 on regression."""
+    if args.family != "correction":
+        raise SystemExit(f"gate supports --family correction (got {args.family!r})")
+
+    adapter = _load_adapter(args.adapter)
+    golden_path = Path(args.golden).expanduser()
+    annotations = load_golden_passages(golden_path)
+    if not annotations:
+        raise SystemExit(f"no golden sentences found under {golden_path}")
+
+    dataset_specs = getattr(args, "dataset", None) or []
+    sample = getattr(args, "sample", None) or DEFAULT_SAMPLE
+    current, _ = _evaluate(adapter, annotations, dataset_specs, sample)
+
+    baseline = read_baseline(Path(args.baseline).expanduser())
+    tolerances = _load_gate_config(getattr(args, "gate_config", None))
+    report = compare_to_baseline(current, baseline["metrics"], tolerances)
+
+    product = args.product or getattr(adapter, "product", "unknown")
+    _print_gate_report(report, product)
+    return 0 if report.passed else 1
+
+
 def build_parser() -> argparse.ArgumentParser:
     parser = argparse.ArgumentParser(
         prog="iseval", description="Shared Icelandic eval harness (Phase 0)."
@@ -405,14 +455,26 @@ def build_parser() -> argparse.ArgumentParser:
         ),
     )
     run_p.set_defaults(func=run)
+
+    gate_p = sub.add_parser("gate", help="compare a fresh run to a committed baseline")
+    gate_p.add_argument("--product", required=True, help="product name, e.g. esbvaktin")
+    gate_p.add_argument("--family", required=True, choices=["correction"])
+    gate_p.add_argument("--adapter", required=True, help="adapter spec 'module.path:ClassName'")
+    gate_p.add_argument("--golden", required=True, help="golden markdown file or directory")
+    gate_p.add_argument("--baseline", required=True, help="committed baseline.json to gate against")
+    gate_p.add_argument("--gate-config", default=None, help="optional JSON of tolerance overrides")
+    gate_p.add_argument("--dataset", action="append", default=None, metavar="NAME:PATH",
+                        help="optional dataset to also score+gate (same form as 'run')")
+    gate_p.add_argument("--sample", type=int, default=DEFAULT_SAMPLE)
+    gate_p.set_defaults(func=gate)
     return parser
 
 
 def main(argv: list[str] | None = None) -> int:
     parser = build_parser()
     args = parser.parse_args(argv)
-    args.func(args)
-    return 0
+    result = args.func(args)
+    return result if isinstance(result, int) else 0
 
 
 if __name__ == "__main__":
