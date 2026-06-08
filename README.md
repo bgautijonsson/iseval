@@ -185,6 +185,30 @@ Inflection scoring requires the adapter to expose
 > ships 300 real accusative-plural records, surfaced directly via
 > `by_tag["þf|ft"]`. Revisit only if a hand-curated adversarial seed is wanted.
 
+## Gating (CI)
+
+`iseval gate` re-runs the eval and compares it to a committed `baseline.json`,
+exiting non-zero if any gated metric regresses beyond its tolerance band:
+
+```bash
+python -m iseval gate \
+    --product esbvaktin --family correction \
+    --adapter eval.iseval_adapter:EsbvaktinAdapter \
+    --golden eval/golden \
+    --baseline eval/baseline.json \
+    --gate-config eval/gate.json
+```
+
+Add `--dataset iceerrorcorpus:<path> --dataset gec:<path>` to also gate the
+corpus families (these need the datasets fetched — see `scripts/eval_fetch_datasets`).
+Only metrics present in the fresh run are gated, so the per-push job omits
+`--dataset` (gates `fp_rate` + `voice`) and the nightly job includes it.
+
+**Re-baseline rule:** if a change legitimately moves a number, re-run
+`iseval run …` and commit the new `baseline.json` *in the same PR*, with the
+delta explained in the commit message. The gate then passes against the new
+reference.
+
 ## Development
 
 ```bash
